@@ -1,0 +1,29 @@
+default:
+  replicas: 1
+
+# Tắt các thành phần giám sát tích hợp sẵn để dùng chung kube-prometheus-stack
+prometheus:
+  enabled: false
+grafana:
+  enabled: false
+opensearch:
+  enabled: false
+jaeger:
+  enabled: false
+
+# Mở cổng Prometheus exporter (9464) trên OpenTelemetry Collector
+opentelemetry-collector:
+  ports:
+    prometheus:
+      enabled: true
+      containerPort: 9464
+      servicePort: 9464
+      protocol: TCP
+  config:
+    exporters:
+      prometheus:
+        endpoint: "0.0.0.0:9464"
+    service:
+      pipelines:
+        metrics:
+          exporters: [prometheus, debug]

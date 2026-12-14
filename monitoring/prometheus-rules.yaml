@@ -1,0 +1,42 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: custom-nt548-alert-rules
+  namespace: monitoring
+  labels:
+    release: monitoring
+spec:
+  groups:
+    - name: nt548.custom.rules
+      rules:
+        - alert: UITMicroserviceDown
+          expr: (up{namespace="otel-demo"} == 0) or (kube_deployment_status_replicas_available{namespace="otel-demo"} == 0)
+          for: 30s
+          labels:
+            severity: critical
+          annotations:
+            summary: "Dịch vụ {{ $labels.deployment }}{{ $labels.job }} trong namespace {{ $labels.namespace }} ngừng hoạt động"
+            description: "Dịch vụ không còn replica khả dụng hoặc không phản hồi scrape metrics trong hơn 30 giây."
+
+        - alert: UITMicroserviceHighErrorRate
+          expr: |
+            (
+              sum by (service_name) (rate(traces_span_metrics_calls_total{namespace="otel-demo", status_code="STATUS_CODE_ERROR"}[2m]))
+              /
+              sum by (service_name) (rate(traces_span_metrics_calls_total{namespace="otel-demo"}[2m]))
+            ) * 100 > 5
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Tỷ lệ lỗi cao trên dịch vụ {{ $labels.service_name }}"
+            description: "Tỷ lệ request lỗi của {{ $labels.service_name }} đạt {{ printf \"%.2f\" $value }}%, vượt ngưỡng 5% trong 1 phút qua."
+
+        - alert: UITNodeHighCPUUsage
+          expr: (1 - avg by(instance) (rate(node_cpu_seconds_total{mode="idle"}[2m]))) * 100 > 80
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Mức sử dụng CPU trên node {{ $labels.instance }} cao"
+            description: "Mức sử dụng CPU trung bình 2 phút qua đạt {{ printf \"%.2f\" $value }}%."

@@ -1,0 +1,6 @@
+*.crt
+*.key
+*.pem
+*.bak
+*.tmp
+.DS_Store

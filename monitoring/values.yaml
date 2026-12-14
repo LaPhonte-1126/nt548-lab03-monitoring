@@ -1,0 +1,34 @@
+# Chart: prometheus-community/kube-prometheus-stack
+# Chart Version: 96.2.1
+
+prometheus:
+  prometheusSpec:
+    serviceMonitorSelector:
+      matchLabels:
+        release: monitoring
+    ruleSelector:
+      matchLabels:
+        release: monitoring
+    retention: 7d
+
+alertmanager:
+  alertmanagerSpec:
+    configSecret: alertmanager-custom-config
+
+grafana:
+  admin:
+    existingSecret: grafana-admin-secret
+    userKey: admin-user
+    passwordKey: admin-password
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      searchNamespace: ALL
+
+nodeExporter:
+  enabled: true
+
+kubeStateMetrics:
+  enabled: true
