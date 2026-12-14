@@ -1,14 +1,20 @@
-# NT548 - Lab 03: Hệ thống Giám sát Microservices trên Kubernetes
+# NT548 - Lab 03: Cloud-Native Microservices Observability on Kubernetes
 
-- **Môn học:** Công nghệ DevOps và Ứng dụng (NT548) - UIT
-- **Sinh viên thực hiện:** Trương Quang Huy — MSSV: `24520710`
+- **Course:** DevOps Technology and Applications (NT548) - UIT
+- **Author:** Truong Quang Huy (Student ID: `24520710`)
 - **Repository:** [LaPhonte-1126/nt548-lab03-monitoring](https://github.com/LaPhonte-1126/nt548-lab03-monitoring)
+- **Core Stack:** Kubernetes (`kind`), Cilium CNI & Ingress, `cert-manager`, Helm, Prometheus, Alertmanager, Grafana, OpenTelemetry Demo
 
 ---
 
-## 1. Kiến trúc tổng thể hệ thống
+## 1. Overview & System Architecture
 
-Hệ thống giám sát được triển khai trên cụm Kubernetes (`kind`) sử dụng **Cilium** làm CNI & Ingress Controller kết hợp **cert-manager** cấp phát chứng chỉ HTTPS (TLS) nội bộ:
+This repository implements an end-to-end observability, alerting, and visualization stack for cloud-native microservices on Kubernetes. The system operates across four integrated layers:
+
+1. **Application Layer (`otel-demo`):** Runs the polyglot **OpenTelemetry Demo (Astronomy Shop)** microservices alongside stateful backends (PostgreSQL, Valkey/Redis, Kafka), a Locust load generator, and `flagd` for live fault injection. Telemetry is aggregated by the OpenTelemetry Collector and exposed in Prometheus format on port `9464`.
+2. **Metrics Collection & Storage (`monitoring`):** Deploys `kube-prometheus-stack` via Helm. Prometheus automatically discovers and scrapes `otel-collector` every `15s` through a custom `ServiceMonitor`, while also collecting cluster and node telemetry from `kube-state-metrics`, `node-exporter`, and `cAdvisor`.
+3. **Alerting & Incident Routing (`Alertmanager`):** Continuously evaluates custom `PrometheusRule` expressions and dispatches grouped notifications simultaneously to **Slack** (Incoming Webhook) and **Gmail** (SMTP over TLS), including automated `[RESOLVED]` recovery notices.
+4. **Visualization & GitOps Provisioning (`Grafana`):** Queries Prometheus to render namespace resource metrics and microservice RED (Rate, Errors, Duration) metrics. Dashboards are packaged as Kubernetes `ConfigMap` manifests labeled `grafana_dashboard: "1"` for automated sidecar loading.
 
 ```mermaid
 flowchart LR
@@ -32,84 +38,99 @@ flowchart LR
     ING --> GRAF
 ```
 
----
-
-## 2. Cấu trúc thư mục dự án
+## 2. Repository Structure
 
 ```text
 nt548-lab03-monitoring/
-├── kind-config.yaml                  # Cấu hình cụm Kubernetes (kind)
+├── kind-config.yaml                  # Multi-node kind Kubernetes cluster specification
 ├── app/
-│   ├── microservices.yaml            # Manifest triển khai dịch vụ mẫu
-│   └── otel-values.yaml              # Cấu hình tối ưu Helm chart OpenTelemetry Demo
+│   ├── microservices.yaml            # Sample stateless microservice workload manifest
+│   └── otel-values.yaml              # Resource-optimized Helm values for OpenTelemetry Demo
 ├── ingress/
-│   ├── cluster-issuer.yaml           # Cấu hình cert-manager cấp chứng chỉ TLS tự ký
-│   └── monitoring-ingress.yaml       # Định tuyến HTTPS cho Prometheus, Grafana, Alertmanager
+│   ├── cluster-issuer.yaml           # cert-manager self-signed ClusterIssuer for internal TLS
+│   └── monitoring-ingress.yaml       # Cilium HTTPS Ingress routing for monitoring UIs
 ├── monitoring/
-│   ├── values.yaml                   # Cấu hình Helm chart kube-prometheus-stack
-│   ├── servicemonitor.yaml           # Thu thập metrics tự động từ otel-collector
-│   ├── prometheus-rules.yaml         # 3 luật cảnh báo tùy chỉnh (PrometheusRule)
-│   └── alertmanager-secret.yaml      # Mẫu cấu hình định tuyến cảnh báo Slack & Gmail
+│   ├── values.yaml                   # Helm configuration for kube-prometheus-stack
+│   ├── servicemonitor.yaml           # Prometheus scrape target definition for otel-collector
+│   ├── prometheus-rules.yaml         # Custom PrometheusRule alerting definitions
+│   └── alertmanager-secret.yaml      # Sanitized Secret template for Slack & Gmail receivers
 ├── dashboards/
-│   ├── cluster-namespace.json        # JSON Dashboard 1: UIT - Cluster Resources by Namespace
-│   ├── cluster-namespace-cm.yaml     # ConfigMap nạp tự động Dashboard 1
-│   ├── app-metrics.json              # JSON Dashboard 2: UIT - Microservices Application Metrics
-│   └── app-metrics-cm.yaml           # ConfigMap nạp tự động Dashboard 2
+│   ├── cluster-namespace.json        # Grafana JSON: UIT - Cluster Resources by Namespace
+│   ├── cluster-namespace-cm.yaml     # Auto-provisioned ConfigMap for Dashboard 1
+│   ├── app-metrics.json              # Grafana JSON: UIT - Microservices Application Metrics
+│   └── app-metrics-cm.yaml           # Auto-provisioned ConfigMap for Dashboard 2
 ├── scripts/
-│   ├── deploy.sh                     # Script tự động triển khai toàn bộ hệ thống
-│   └── cleanup.sh                    # Script dọn dẹp tài nguyên trên cụm
+│   ├── deploy.sh                     # Automated end-to-end deployment script
+│   └── cleanup.sh                    # Cluster resource teardown script
 ├── docs/
-│   └── images/                       # Ảnh chụp minh chứng kết quả triển khai
+│   └── images/                       # Verification screenshots and report artifacts
 └── README.md
 ```
 
 ---
 
-## 3. Các dịch vụ & Địa chỉ truy cập
+## 3. Service Endpoints & Access
 
-| Thành phần | Namespace | Địa chỉ truy cập | Ghi chú |
+| Component | Namespace | Endpoint URL | Access Method |
 | :--- | :--- | :--- | :--- |
-| **Prometheus Web UI** | `monitoring` | `https://prometheus.nt548.local` | Truy vấn PromQL, kiểm tra Targets & Alert Rules |
-| **Alertmanager Web UI** | `monitoring` | `https://alertmanager.nt548.local` | Quản lý gom nhóm và định tuyến cảnh báo |
-| **Grafana Web UI** | `monitoring` | `https://grafana.nt548.local` | Trực quan hóa 2 Dashboard tự động nạp qua ConfigMap |
-| **Astronomy Shop Web** | `otel-demo` | `http://localhost:8080` | Giao diện cửa hàng mẫu (qua `kubectl port-forward`) |
-| **Feature Flags (flagd)** | `otel-demo` | `http://localhost:8080/feature` | Bật/tắt kịch bản tiêm lỗi trực tiếp |
+| **Prometheus Web UI** | `monitoring` | `https://prometheus.nt548.local` | Cilium TLS Ingress (`/etc/hosts`) |
+| **Alertmanager Web UI** | `monitoring` | `https://alertmanager.nt548.local` | Cilium TLS Ingress (`/etc/hosts`) |
+| **Grafana Web UI** | `monitoring` | `https://grafana.nt548.local` | Cilium TLS Ingress (`/etc/hosts`) |
+| **Astronomy Shop Storefront** | `otel-demo` | `http://localhost:8080` | `kubectl port-forward` |
+| **Feature Flags (`flagd`)** | `otel-demo` | `http://localhost:8080/feature` | `kubectl port-forward` |
 
 ---
 
-## 4. Cấu hình Cảnh báo (PrometheusRule)
+## 4. Custom Alerting Rules (`PrometheusRule`)
 
-| Tên Alert Rule | Mức độ | Biểu thức điều kiện (PromQL) | Ngưỡng thời gian (`for`) |
-| :--- | :--- | :--- | :--- |
-| `UITMicroserviceDown` | `critical` | `(up{namespace="otel-demo"} == 0) or (kube_deployment_status_replicas_available{namespace="otel-demo"} == 0)` | `30s` |
-| `UITMicroserviceHighErrorRate` | `warning` | `(sum by (service_name) (rate(traces_span_metrics_calls_total{namespace="otel-demo", status_code="STATUS_CODE_ERROR"}[2m])) / sum by (service_name) (rate(traces_span_metrics_calls_total{namespace="otel-demo"}[2m]))) * 100 > 5` | `1m` |
-| `UITNodeHighCPUUsage` | `warning` | `(1 - avg by(instance) (rate(node_cpu_seconds_total{mode="idle"}[2m]))) * 100 > 80` | `2m` |
+| Alert Rule | Severity | PromQL Condition | Duration (`for`) | Purpose |
+| :--- | :--- | :--- | :--- | :--- |
+| `UITMicroserviceDown` | `critical` | `(up{namespace="otel-demo"} == 0) or (kube_deployment_status_replicas_available{namespace="otel-demo"} == 0)` | `30s` | Detects unreachable collector targets or zero available deployment replicas |
+| `UITMicroserviceHighErrorRate` | `warning` | `(sum by (service_name) (rate(traces_span_metrics_calls_total{namespace="otel-demo", status_code="STATUS_CODE_ERROR"}[2m])) / sum by (service_name) (rate(traces_span_metrics_calls_total{namespace="otel-demo"}[2m]))) * 100 > 5` | `1m` | Triggers when any microservice request error ratio exceeds 5% |
+| `UITNodeHighCPUUsage` | `warning` | `(1 - avg by(instance) (rate(node_cpu_seconds_total{mode="idle"}[2m]))) * 100 > 80` | `2m` | Alerts when average Kubernetes node CPU utilization exceeds 80% |
+
+## 5. Grafana Dashboards
+
+1. **`UIT - Cluster Resources by Namespace` (`dashboards/cluster-namespace-cm.yaml`)**
+   - Uses dynamic template variable `$namespace` (`label_values(kube_pod_info, namespace)`) to inspect `otel-demo`, `monitoring`, and `kube-system`.
+   - Panels: **CPU Usage by Pod (Cores)**, **Memory Usage by Pod (MB)**, **Total Pods in Namespace**, and **Pod Status Breakdown**.
+2. **`UIT - Microservices Application Metrics` (`dashboards/app-metrics-cm.yaml`)**
+   - Tracks real-time service health derived from OpenTelemetry span metrics.
+   - Panels: **Request Rate by Microservice (req/s)**, **Error Rate by Microservice (%)**, **P95 Latency by Microservice (ms)**, and **Available Microservice Replicas**.
 
 ---
 
-## 5. Hướng dẫn triển khai & Kiểm thử
+## 6. Quickstart Deployment & Fault-Injection Testing
 
-### Bước 1: Chuẩn bị thông tin xác thực Alertmanager
-Điền thông tin Gmail App Password và Slack Incoming Webhook vào tệp `monitoring/alertmanager-secret.yaml` (thay thế các giá trị `<YOUR_EMAIL>@gmail.com`, `<YOUR_GMAIL_APP_PASSWORD>`, `<YOUR_SLACK_WEBHOOK_URL>`), sau đó áp dụng Secret:
+### Step 1: Configure Alertmanager Credentials
+Replace the placeholder values (`<YOUR_EMAIL>@gmail.com`, `<YOUR_GMAIL_APP_PASSWORD>`, `<YOUR_SLACK_WEBHOOK_URL>`) in `monitoring/alertmanager-secret.yaml`, then apply the Secret:
 ```bash
 kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -f monitoring/alertmanager-secret.yaml
 ```
 
-### Bước 2: Triển khai tự động toàn bộ hệ thống
+### Step 2: Run Automated Deployment
 ```bash
 ./scripts/deploy.sh
 ```
 
-### Bước 3: Kiểm thử kích hoạt cảnh báo thực tế với `flagd`
-1. Mở giao diện Feature Flags tại `http://localhost:8080/feature`.
-2. Chuyển cờ **`paymentFailure`** từ `off` sang **`100%`** và lưu lại.
-3. Sau khoảng 1 phút, cảnh báo **`UITMicroserviceHighErrorRate`** chuyển sang trạng thái `FIRING` trên Prometheus và gửi thông báo đồng thời tới **Slack** và **Gmail**.
-4. Đưa cờ **`paymentFailure`** về lại `off` để kiểm chứng thông báo khôi phục `[RESOLVED]`.
+### Step 3: Verify Multi-Channel Alerting with `flagd`
+1. Expose the frontend proxy locally:
+   ```bash
+   kubectl port-forward svc/frontend-proxy -n otel-demo 8080:8080
+   ```
+2. Open `http://localhost:8080/feature`, set **`paymentFailure`** from `off` to **`100%`**, and click **Save**.
+3. After ~1 minute, **`UITMicroserviceHighErrorRate`** transitions to `FIRING` in Prometheus and dispatches alerts to both **Slack** and **Gmail**.
+4. Revert **`paymentFailure`** back to `off` to verify automated `[RESOLVED]` recovery notifications.
+
+### Step 4: Cleanup
+```bash
+./scripts/cleanup.sh
+```
 
 ---
 
-## 6. Kết quả trực quan hóa (Grafana Dashboards)
+## 7. Engineering & Optimization Notes
 
-- **Dashboard 1 (`UIT - Cluster Resources by Namespace`):** Giám sát CPU, RAM, tổng số Pod và tỷ lệ trạng thái Pod theo biến động `$namespace`.
-- **Dashboard 2 (`UIT - Microservices Application Metrics`):** Giám sát lưu lượng Request Rate (req/s), Error Rate (%), độ trễ P95 Latency (ms) và số lượng Replica khả dụng của từng microservice.
+- **Memory Footprint Optimization:** Disabled bundled sub-charts (Prometheus, Grafana, Jaeger, OpenSearch) inside `app/otel-values.yaml` to avoid duplicate monitoring stacks and save ~3.5 GB RAM on local `kind` nodes.
+- **OpenTelemetry Collector Exporter:** Configured the Prometheus exporter on `0.0.0.0:9464` and aligned PromQL queries with `traces_span_metrics_calls_total` generated by `spanmetricsconnector`.
