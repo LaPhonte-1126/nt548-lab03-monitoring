@@ -1,7 +1,6 @@
 # NT548 - Lab 03: Cloud-Native Microservices Observability on Kubernetes
 
 - **Course:** DevOps Technology and Applications (NT548) - UIT
-- **Author:** Truong Quang Huy (`24520710`)
 - **Repository:** [LaPhonte-1126/nt548-lab03-monitoring](https://github.com/LaPhonte-1126/nt548-lab03-monitoring)
 
 ## 1. Architecture Overview
