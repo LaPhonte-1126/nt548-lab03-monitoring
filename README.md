@@ -6,7 +6,7 @@
 
 ## 1. Architecture Overview
 
-End-to-end observability stack on Kubernetes (`kind`) secured with **Cilium Ingress** and **cert-manager** (TLS):
+End-to-end observability stack on Kubernetes (`kind`) using `kube-prometheus-stack` (`96.2.1`, App Version `v0.95.2`), secured with **Cilium Ingress** and **cert-manager** (TLS):
 
 ```mermaid
 flowchart LR
@@ -34,10 +34,10 @@ nt548-lab03-monitoring/
 ├── kind-config.yaml              # kind cluster configuration
 ├── app/                          # Microservices & OTel Demo Helm values
 ├── ingress/                      # cert-manager ClusterIssuer & TLS Ingress
-├── monitoring/                   # kube-prometheus-stack values, ServiceMonitor, Rules & Secret template
+├── monitoring/                   # kube-prometheus-stack (96.2.1) values, ServiceMonitor, Rules & Secret template
 ├── dashboards/                   # Grafana JSON exports & auto-provisioned ConfigMaps
 ├── scripts/                      # Automated deploy.sh & cleanup.sh
-└── docs/                         # Final report & verification screenshots
+└── docs/                         # Final report (.docx/.txt) & verification screenshots
 ```
 
 ## 3. Service Endpoints
@@ -59,10 +59,13 @@ nt548-lab03-monitoring/
   - `UIT - Cluster Resources by Namespace`: Pod CPU, memory, count, and status breakdown (`$namespace`).
   - `UIT - Microservices Application Metrics`: Request rate, error rate, P95 latency, and available replicas.
 
-## 5. Quickstart & Fault-Injection Test
+## 5. Environment Setup, Deployment & Verification
 
-1. **Configure Secret & Deploy:** Fill credentials in `monitoring/alertmanager-secret.yaml`, apply it, and run `./scripts/deploy.sh`.
-2. **Test Alerting (`flagd`):** Port-forward `svc/frontend-proxy` (`8080:8080`), set `paymentFailure` to `100%` at `/feature`, verify `FIRING` alerts on Slack/Gmail, then revert to `off` for `[RESOLVED]`.
-3. **Cleanup:** Run `./scripts/cleanup.sh`.
+1. **Environment Setup:** Create cluster (`kind create cluster --config kind-config.yaml`), install **Cilium CNI** (with Ingress Controller enabled) and **cert-manager**, then map `prometheus.nt548.local`, `alertmanager.nt548.local`, and `grafana.nt548.local` to `127.0.0.1` in `/etc/hosts`.
+2. **Configure Secret & Deploy:** Fill credentials in `monitoring/alertmanager-secret.yaml`, apply it to `monitoring`, and run `./scripts/deploy.sh`.
+3. **Verify Deployment & Alerts (`flagd`):**
+   - Check pods (`kubectl get pods -A`) and confirm `otel-demo-monitor` is `UP` at `https://prometheus.nt548.local/targets`.
+   - Port-forward `svc/frontend-proxy` (`8080:8080`), set `paymentFailure` to `100%` at `/feature`, verify `UITMicroserviceHighErrorRate` reaches `FIRING` on Slack/Gmail, then revert to `off` for `[RESOLVED]`.
+4. **Cleanup:** Run `./scripts/cleanup.sh`.
 
 > **Optimization Note:** Disabled bundled Prometheus/Grafana/Jaeger/OpenSearch in `app/otel-values.yaml` (~3.5 GB RAM saved) and scraped `otel-collector` on port `9464` (`traces_span_metrics_calls_total`).
