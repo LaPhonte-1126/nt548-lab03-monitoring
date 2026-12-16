@@ -12,6 +12,8 @@ spec:
       rules:
         - alert: UITMicroserviceDown
           expr: |
+            absent(up{namespace="otel-demo", job="otel-collector"})
+            or
             (up{namespace="otel-demo", job="otel-collector"} == 0)
             or
             (
@@ -24,14 +26,14 @@ spec:
             severity: critical
           annotations:
             summary: "Dịch vụ hoặc collector trong otel-demo ngừng hoạt động"
-            description: "Phát hiện target scrape down hoặc Deployment mất toàn bộ replica khả dụng trong namespace otel-demo hơn 30s."
+            description: "Phát hiện metric up của collector biến mất, target scrape down hoặc Deployment mất toàn bộ replica khả dụng trong namespace otel-demo hơn 30s."
 
         - alert: UITMicroserviceDegraded
           expr: |
             (
               kube_deployment_spec_replicas{namespace="otel-demo"}
               >
-              kube_deployment_status_replicas_available{namespace="otel-demo"}
+              (kube_deployment_status_replicas_available{namespace="otel-demo"} or kube_deployment_spec_replicas{namespace="otel-demo"} * 0)
             )
             or
             (increase(kube_pod_container_status_restarts_total{namespace="otel-demo"}[5m]) > 2)
@@ -45,14 +47,16 @@ spec:
         - alert: UITMicroserviceHighErrorRate
           expr: |
             (
-              sum by (service_name) (
-                rate(traces_span_metrics_calls_total{namespace="otel-demo", span_kind="SPAN_KIND_SERVER", status_code="STATUS_CODE_ERROR"}[2m])
-              )
-              /
-              sum by (service_name) (
-                rate(traces_span_metrics_calls_total{namespace="otel-demo", span_kind="SPAN_KIND_SERVER"}[2m])
-              )
-            ) * 100 > 5
+              (
+                sum by (service_name) (
+                  rate(traces_span_metrics_calls_total{namespace="otel-demo", span_kind="SPAN_KIND_SERVER", status_code="STATUS_CODE_ERROR"}[2m])
+                )
+                /
+                sum by (service_name) (
+                  rate(traces_span_metrics_calls_total{namespace="otel-demo", span_kind="SPAN_KIND_SERVER"}[2m]) > 0
+                )
+              ) * 100
+            ) > 5
           for: 1m
           labels:
             severity: warning
