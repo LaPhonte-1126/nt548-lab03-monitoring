@@ -1,0 +1,167 @@
+BÁO CÁO THỰC HÀNH 03
+Xây dựng hệ thống giám sát cho ứng dụng microservices trên Kubernetes với
+Prometheus, Grafana và Alertmanager
+Môn học: Công nghệ DevOps và ứng dụng (NT548)
+Lớp: <Mã lớp>
+GitHub Repository: nt548-lab03-monitoring
+
+--- [BẢNG DỮ LIỆU] ---
+THÀNH VIÊN THỰC HIỆN (Nhóm XX): | 
+--- [HẾT BẢNG] ---
+
+ĐÁNH GIÁ KHÁC:
+
+--- [BẢNG DỮ LIỆU] ---
+Tổng thời gian thực hiện | 4 ngày (bao gồm thiết lập cụm Kubernetes, triển khai kube-prometheus-stack với TLS Ingress, nâng cấp ứng dụng mẫu OpenTelemetry Demo, cấu hình cảnh báo đa kênh Slack/Gmail và xây dựng Dashboard Grafana).
+Phân chia công việc | • Dựng cụm kind, cài đặt Cilium Ingress, cert-manager và triển khai kube-prometheus-stack qua HTTPS. • Triển khai và tối ưu hóa tài nguyên ứng dụng microservices OpenTelemetry Demo (Astronomy Shop). • Cấu hình ServiceMonitor thu thập metrics tự động từ OpenTelemetry Collector. • Thiết lập Alertmanager gửi thông báo đồng thời qua Slack và Gmail; định nghĩa 4 PrometheusRule tùy chỉnh và kiểm thử kích hoạt lỗi thực tế qua flagd. • Xây dựng 2 Dashboard Grafana tùy chỉnh và đóng gói thành Kubernetes ConfigMap để nạp tự động.
+Ý kiến (nếu có) + Khó khăn + Đề xuất, kiến nghị | + Khó khăn: • Phiên bản Helm chart mới của OpenTelemetry Demo mặc định cài kèm bộ Prometheus, Grafana, Jaeger và OpenSearch riêng biệt gây dư thừa và tiêu tốn thêm ~3,5 GB RAM trên cụm kind cục bộ; đồng thời thuộc tính resource_to_telemetry_conversion trong bộ xuất prometheus của OpenTelemetry Collector bị khóa bởi feature gate mới gây lỗi khởi động pod (CrashLoopBackOff). Đã khắc phục bằng cách tinh chỉnh tệp app/otel-values.yaml để tắt các công cụ trùng lặp và mở cổng 9464 trên Collector. • Tên metric sinh ra từ spanmetricsconnector ở phiên bản mới đổi thành traces_span_metrics_calls_total (có dấu gạch dưới), đã kiểm tra trực tiếp luồng dữ liệu tại /metrics qua kubectl port-forward để hiệu chỉnh chính xác toàn bộ câu truy vấn PromQL. + Đề xuất, kiến nghị: • Mở rộng hệ thống theo mô hình Observability toàn diện (Metrics – Logs – Traces) bằng cách tích hợp thêm Grafana Loki (thu thập log tập trung) và Grafana Tempo (truy vết phân tán) để liên kết trực tiếp từ biểu đồ độ trễ trên Grafana sang từng request lỗi cụ thể. • Nâng cấp quản lý thông tin nhạy cảm (SMTP/Slack Webhook) lên chuẩn Production bằng Mozilla SOPS hoặc External Secrets Operator thay cho Secret thông thường.
+--- [HẾT BẢNG] ---
+
+Phần bên dưới của báo cáo này là báo cáo chi tiết của nhóm thực hiện
+
+--- [BẢNG DỮ LIỆU] ---
+B. BÁO CÁO CHI TIẾT
+--- [HẾT BẢNG] ---
+
+1. Câu 1: Triển khai cụm Kubernetes và Hệ thống giám sát (kube-prometheus-stack) với TLS Ingress
+1.1. Kiến trúc tổng thể hệ thống
+Hệ thống giám sát được xây dựng trên cụm Kubernetes (kind) sử dụng Cilium làm CNI và Ingress Controller kết hợp với cert-manager để cấp phát chứng chỉ bảo mật HTTPS (TLS) cho toàn bộ các giao diện quản trị. Luồng thu thập, xử lý cảnh báo và trực quan hóa dữ liệu hoạt động theo mô hình khép kín gồm 4 tầng:
+Tầng ứng dụng Microservices (namespace: otel-demo): Triển khai bộ ứng dụng thương mại điện tử OpenTelemetry Demo (Astronomy Shop) gồm hơn 20 dịch vụ độc lập viết bằng nhiều ngôn ngữ (Go, Java, Python, C#, Node.js, Rust, C++) cùng tầng dữ liệu có trạng thái (PostgreSQL, Valkey/Redis, Apache Kafka). Toàn bộ dữ liệu đo lường (Metrics, Traces, Logs) từ các dịch vụ được gửi về OpenTelemetry Collector.
+Tầng thu thập và lưu trữ (namespace: monitoring): Prometheus (triển khai thông qua Helm chart kube-prometheus-stack) tự động phát hiện và thu thập (scrape) metrics từ OpenTelemetry Collector thông qua tài nguyên ServiceMonitor, đồng thời thu thập metrics hạ tầng cụm từ kube-state-metrics, node-exporter và cAdvisor.
+Tầng xử lý và định tuyến cảnh báo (Alertmanager): Prometheus liên tục đánh giá các biểu thức PromQL trong tài nguyên PrometheusRule. Khi phát hiện chỉ số vượt ngưỡng trong khoảng thời gian quy định (for), Prometheus đẩy cảnh báo sang Alertmanager để gom nhóm, chống lặp và gửi thông báo đồng thời tới Slack và Gmail.
+Tầng trực quan hóa (Grafana): Kết nối trực tiếp tới nguồn dữ liệu Prometheus để hiển thị các bảng điều khiển (Dashboard) giám sát tài nguyên cụm theo Namespace và hiệu năng ứng dụng Microservices. Các Dashboard được đóng gói dưới dạng Kubernetes ConfigMap để tự động nạp khi khởi tạo hệ thống.
+1.2. Cấu hình truy cập HTTPS (TLS Ingress)
+Các thành phần giao diện web trong namespace monitoring được định tuyến qua Cilium Ingress với chứng chỉ TLS tự ký cấp bởi cert-manager và ánh xạ tên miền nội bộ trong tệp /etc/hosts:
+Prometheus Web UI: https://prometheus.nt548.local
+Alertmanager Web UI: https://alertmanager.nt548.local
+Grafana Web UI: https://grafana.nt548.local
+Hình 1.1: Kiểm tra trạng thái các Pod hệ thống giám sát và Ingress TLS
+1.3. Cấu hình triển khai kube-prometheus-stack và chứng chỉ TLS (cert-manager)
+Hệ thống giám sát được cài đặt bằng Helm chart prometheus-community/kube-prometheus-stack phiên bản 96.2.1 (appVersion v0.95.2) vào namespace monitoring thông qua tệp monitoring/values.yaml. Tại đây, serviceMonitorSelector và ruleSelector được cấu hình khớp nhãn release: monitoring để Prometheus Operator tự động phát hiện và nạp toàn bộ ServiceMonitor cũng như PrometheusRule trong cụm; đồng thời Alertmanager được trỏ tới Secret alertmanager-custom-config và Grafana sidecar tự động quét ConfigMap gắn nhãn grafana_dashboard: "1" trên toàn bộ namespace.
+
+--- [BẢNG DỮ LIỆU] ---
+[BASH] Lệnh triển khai kube-prometheus-stack & cấu hình TLS Ingress
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts helm repo update helm upgrade --install monitoring prometheus-community/kube-prometheus-stack \   --version 96.2.1 \   --namespace monitoring --create-namespace \   -f monitoring/values.yaml  kubectl apply -f monitoring/alertmanager-secret.yaml kubectl apply -f ingress/cluster-issuer.yaml kubectl apply -f ingress/monitoring-ingress.yaml   replicas: 1  # Tắt các thành phần giám sát tích hợp sẵn để dùng chung kube-prometheus-stack prometheus:   enabled: false grafana:   enabled: false opensearch:   enabled: false jaeger:   enabled: false  # Mở cổng Prometheus exporter (9464) trên OpenTelemetry Collector opentelemetry-collector:   ports:     prometheus:       enabled: true       containerPort: 9464       servicePort: 9464       protocol: TCP   config:     exporters:       prometheus:         endpoint: "0.0.0.0:9464"     service:       pipelines:         metrics:           exporters: [prometheus, debug]
+--- [HẾT BẢNG] ---
+
+
+--- [BẢNG DỮ LIỆU] ---
+[YAML] monitoring/values.yaml (Chart Version: 96.2.1)
+# Chart: prometheus-community/kube-prometheus-stack # Chart Version: 96.2.1  prometheus:   prometheusSpec:     serviceMonitorSelector:       matchLabels:         release: monitoring     ruleSelector:       matchLabels:         release: monitoring     retention: 7d  alertmanager:   alertmanagerSpec:     configSecret: alertmanager-custom-config  grafana:   admin:     existingSecret: grafana-admin-secret     userKey: admin-user     passwordKey: admin-password   sidecar:     dashboards:       enabled: true       label: grafana_dashboard       labelValue: "1"       searchNamespace: ALL  nodeExporter:   enabled: true  kubeStateMetrics:   enabled: true   replicas: 1  # Tắt các thành phần giám sát tích hợp sẵn để dùng chung kube-prometheus-stack prometheus:   enabled: false grafana:   enabled: false opensearch:   enabled: false jaeger:   enabled: false  # Mở cổng Prometheus exporter (9464) trên OpenTelemetry Collector opentelemetry-collector:   ports:     prometheus:       enabled: true       containerPort: 9464       servicePort: 9464       protocol: TCP   config:     exporters:       prometheus:         endpoint: "0.0.0.0:9464"     service:       pipelines:         metrics:           exporters: [prometheus, debug]
+--- [HẾT BẢNG] ---
+
+
+--- [BẢNG DỮ LIỆU] ---
+[YAML] ingress/cluster-issuer.yaml
+apiVersion: cert-manager.io/v1 kind: ClusterIssuer metadata:   name: selfsigned-issuer spec:   selfSigned: {}   replicas: 1  # Tắt các thành phần giám sát tích hợp sẵn để dùng chung kube-prometheus-stack prometheus:   enabled: false grafana:   enabled: false opensearch:   enabled: false jaeger:   enabled: false  # Mở cổng Prometheus exporter (9464) trên OpenTelemetry Collector opentelemetry-collector:   ports:     prometheus:       enabled: true       containerPort: 9464       servicePort: 9464       protocol: TCP   config:     exporters:       prometheus:         endpoint: "0.0.0.0:9464"     service:       pipelines:         metrics:           exporters: [prometheus, debug]
+--- [HẾT BẢNG] ---
+
+
+--- [BẢNG DỮ LIỆU] ---
+[YAML] ingress/monitoring-ingress.yaml
+apiVersion: networking.k8s.io/v1 kind: Ingress metadata:   name: monitoring-tls-ingress   namespace: monitoring   annotations:     cert-manager.io/cluster-issuer: selfsigned-issuer spec:   ingressClassName: cilium   tls:     - hosts:         - grafana.nt548.local         - prometheus.nt548.local         - alertmanager.nt548.local       secretName: monitoring-tls-secret   rules:     - host: grafana.nt548.local       http:         paths:           - path: /             pathType: Prefix             backend:               service:                 name: monitoring-grafana                 port:                   number: 80     - host: prometheus.nt548.local       http:         paths:           - path: /             pathType: Prefix             backend:               service:                 name: monitoring-kube-prometheus-prometheus                 port:                   number: 9090     - host: alertmanager.nt548.local       http:         paths:           - path: /             pathType: Prefix             backend:               service:                 name: monitoring-kube-prometheus-alertmanager                 port:                   number: 9093   replicas: 1  # Tắt các thành phần giám sát tích hợp sẵn để dùng chung kube-prometheus-stack prometheus:   enabled: false grafana:   enabled: false opensearch:   enabled: false jaeger:   enabled: false  # Mở cổng Prometheus exporter (9464) trên OpenTelemetry Collector opentelemetry-collector:   ports:     prometheus:       enabled: true       containerPort: 9464       servicePort: 9464       protocol: TCP   config:     exporters:       prometheus:         endpoint: "0.0.0.0:9464"     service:       pipelines:         metrics:           exporters: [prometheus, debug]
+--- [HẾT BẢNG] ---
+
+Hình 1.2: Kiểm tra phiên bản Helm chart kube-prometheus-stack-96.2.1, trạng thái Certificate Ready và các Secret trong namespace monitoring
+Hình 1.3: Chi tiết chứng chỉ TLS tự ký (cert-manager) khi truy cập https://grafana.nt548.local
+2. Câu 2: Triển khai ứng dụng Microservices mẫu (OpenTelemetry Demo)
+2.1. Tối ưu hóa cấu hình triển khai (app/otel-values.yaml)
+Để mô phỏng sát môi trường vận hành thực tế (production), hệ thống triển khai ứng dụng OpenTelemetry Demo (Astronomy Shop) thay cho các dịch vụ đơn lẻ phi trạng thái. Bộ ứng dụng bao gồm đầy đủ các dịch vụ nghiệp vụ (frontend, frontend-proxy, cart, checkout, payment, product-catalog, currency, recommendation, shipping, quote, ad, email, accounting, fraud-detection), tầng lưu trữ có trạng thái (astronomy-db PostgreSQL, valkey-cart Redis, kafka), bộ sinh tải tự động (load-generator Locust) và công cụ điều khiển lỗi trực tiếp (flagd).
+Do Helm chart mặc định của opentelemetry-demo cài đặt kèm một bộ Prometheus, Grafana, Jaeger và OpenSearch riêng biệt gây trùng lặp và tiêu tốn nhiều bộ nhớ trên cụm kind, tệp cấu hình app/otel-values.yaml được tinh chỉnh để tắt các thành phần dư thừa và mở cổng 9464 trên otel-collector làm đầu ra chuẩn Prometheus:
+
+--- [BẢNG DỮ LIỆU] ---
+[YAML] app/otel-values.yaml
+default:   replicas: 1  # Tắt các thành phần giám sát tích hợp sẵn để dùng chung kube-prometheus-stack prometheus:   enabled: false grafana:   enabled: false opensearch:   enabled: false jaeger:   enabled: false  # Mở cổng Prometheus exporter (9464) trên OpenTelemetry Collector opentelemetry-collector:   ports:     prometheus:       enabled: true       containerPort: 9464       servicePort: 9464       protocol: TCP   config:     exporters:       prometheus:         endpoint: "0.0.0.0:9464"     service:       pipelines:         metrics:           exporters: [prometheus, debug]
+--- [HẾT BẢNG] ---
+
+2.2. Kết quả triển khai ứng dụng trên Kubernetes
+Hình 2.1: Danh sách các Pod và Service của ứng dụng trong namespace otel-demo
+Hình 2.2: Giao diện Web cửa hàng trực tuyến Astronomy Shop
+3. Câu 3: Cấu hình thu thập Metrics tự động với ServiceMonitor
+3.1. Định nghĩa tài nguyên ServiceMonitor (monitoring/servicemonitor.yaml)
+Để Prometheus trong namespace monitoring tự động phát hiện và thu thập dữ liệu đo lường từ dịch vụ otel-collector trong namespace otel-demo với chu kỳ 15 giây, tài nguyên ServiceMonitor được định nghĩa kèm nhãn release: monitoring khớp với serviceMonitorSelector của Prometheus Operator:
+
+--- [BẢNG DỮ LIỆU] ---
+[YAML] monitoring/servicemonitor.yaml
+apiVersion: monitoring.coreos.com/v1 kind: ServiceMonitor metadata:   name: otel-demo-monitor   namespace: monitoring   labels:     release: monitoring spec:   namespaceSelector:     matchNames:       - otel-demo   selector:     matchLabels:       app.kubernetes.io/instance: otel-demo       app.kubernetes.io/component: standalone-collector   endpoints:     - port: prometheus       path: /metrics       interval: 15s
+--- [HẾT BẢNG] ---
+
+3.2. Các nhóm chỉ số (Metrics) thu thập được
+Thông qua endpoint http://<POD_IP>:9464/metrics của OpenTelemetry Collector, Prometheus thu thập đầy đủ các nhóm metrics chuẩn OpenTelemetry:
+Metrics theo phương pháp RED (từ spanmetricsconnector): traces_span_metrics_calls_total (tổng số lượt gọi span giữa các microservice; lọc span_kind="SPAN_KIND_SERVER" để đo lưu lượng request dịch vụ nhận vào theo service_name, status_code) và traces_span_metrics_duration_milliseconds_bucket (phân phối độ trễ Histogram dùng để tính P50/P95/P99).
+Metrics nghiệp vụ và hạ tầng chuyên sâu: demo_business_orders_total, demo_payment_transactions_total, postgresql_commits_total, kafka_consumer_records_lag, redis_commands_processed_total cùng metrics runtime của từng ngôn ngữ (jvm_*, dotnet_*, go_*, nodejs_*).
+Hình 3.1: Trạng thái Target UP trên giao diện Prometheus
+Hình 3.2: Kiểm tra truy vấn dữ liệu trên Prometheus Graph
+4. Câu 4: Thiết lập hệ thống cảnh báo (Alertmanager & PrometheusRule) và kiểm thử đa kênh
+4.1. Cấu hình Alertmanager tích hợp đồng thời Slack và Gmail
+Cấu hình định tuyến cảnh báo được nạp vào Kubernetes Secret alertmanager-custom-config (tệp mẫu sạch monitoring/alertmanager-secret.yaml lưu trữ trên GitHub đã lược bỏ thông tin xác thực nhạy cảm). Hệ thống sử dụng receiver 'slack-and-email' gửi thông báo song song qua Slack Incoming Webhook và Gmail SMTP (smtp.gmail.com:587) với thuộc tính send_resolved: true để tự động thông báo khi sự cố được khắc phục:
+
+--- [BẢNG DỮ LIỆU] ---
+[YAML] monitoring/alertmanager-secret.yaml
+apiVersion: v1 kind: Secret metadata:   name: alertmanager-custom-config   namespace: monitoring type: Opaque stringData:   alertmanager.yaml: |     global:       resolve_timeout: 5m       smtp_smarthost: 'smtp.gmail.com:587'       smtp_from: '<YOUR_EMAIL>@gmail.com'       smtp_auth_username: '<YOUR_EMAIL>@gmail.com'       smtp_auth_password: '<YOUR_GMAIL_APP_PASSWORD>'       smtp_require_tls: true     route:       group_by: ['alertname', 'namespace']       group_wait: 10s       group_interval: 30s       repeat_interval: 1h       receiver: 'slack-and-email'     receivers:       - name: 'slack-and-email'         slack_configs:           - api_url: '<YOUR_SLACK_WEBHOOK_URL>'             send_resolved: true             title: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'             text: >-               *Severity:* {{ .CommonLabels.severity }}               *Summary:* {{ .CommonAnnotations.summary }}               *Description:* {{ .CommonAnnotations.description }}         email_configs:           - to: '<RECEIVER_EMAIL>@gmail.com'             send_resolved: true
+--- [HẾT BẢNG] ---
+
+Hình 4.1: Trạng thái cấu hình Alertmanager đã nạp Secret slack-and-email trên giao diện Web UI
+4.2. Định nghĩa 4 luật cảnh báo tùy chỉnh trong PrometheusRule (monitoring/prometheus-rules.yaml)
+
+--- [BẢNG DỮ LIỆU] ---
+Tên Alert Rule | Mức độ | Biểu thức điều kiện (PromQL) | Thời gian | Mục đích giám sát
+UITMicroserviceDown | critical | (up{namespace="otel-demo", job="otel-collector"} == 0) or (kube_deployment_status_replicas_available{namespace="otel-demo"} == 0 and kube_deployment_spec_replicas{namespace="otel-demo"} > 0) | 30s | Phát hiện ngay khi Collector ngừng phản hồi scrape hoặc Deployment (có spec > 0) mất toàn bộ replica khả dụng.
+UITMicroserviceDegraded | warning | (kube_deployment_spec_replicas{namespace="otel-demo"} > kube_deployment_status_replicas_available{namespace="otel-demo"}) or (increase(kube_pod_container_status_restarts_total{namespace="otel-demo"}[5m]) > 2) | 1m | Cảnh báo sớm khi số replica khả dụng thấp hơn số replica mong muốn hoặc container khởi động lại liên tục.
+UITMicroserviceHighErrorRate | warning | (sum by (service_name) (rate(traces_span_metrics_calls_total{namespace="otel-demo", span_kind="SPAN_KIND_SERVER", status_code="STATUS_CODE_ERROR"}[2m])) / sum by (service_name) (rate(traces_span_metrics_calls_total{namespace="otel-demo", span_kind="SPAN_KIND_SERVER"}[2m]))) * 100 > 5 | 1m | Cảnh báo khi tỷ lệ span lỗi (SPAN_KIND_SERVER) của bất kỳ microservice nào vượt ngưỡng 5% liên tục trong 1 phút.
+UITNodeHighCPUUsage | warning | (1 - avg by(instance) (rate(node_cpu_seconds_total{mode="idle"}[2m]))) * 100 > 80 | 2m | Cảnh báo khi mức tải CPU trung bình của Kubernetes Node vượt ngưỡng 80%.
+--- [HẾT BẢNG] ---
+
+
+--- [BẢNG DỮ LIỆU] ---
+[YAML] monitoring/prometheus-rules.yaml
+apiVersion: monitoring.coreos.com/v1 kind: PrometheusRule metadata:   name: uit-nt548-lab03-rules   namespace: monitoring   labels:     release: monitoring     role: alert-rules spec:   groups:     - name: nt548.custom.rules       rules:         - alert: UITMicroserviceDown           expr: |             (up{namespace="otel-demo", job="otel-collector"} == 0)             or             (               kube_deployment_status_replicas_available{namespace="otel-demo"} == 0               and               kube_deployment_spec_replicas{namespace="otel-demo"} > 0             )           for: 30s           labels:             severity: critical           annotations:             summary: "Dịch vụ hoặc collector trong otel-demo ngừng hoạt động"             description: "Phát hiện target scrape down hoặc Deployment mất toàn bộ replica khả dụng trong namespace otel-demo hơn 30s."          - alert: UITMicroserviceDegraded           expr: |             (               kube_deployment_spec_replicas{namespace="otel-demo"}               >               kube_deployment_status_replicas_available{namespace="otel-demo"}             )             or             (increase(kube_pod_container_status_restarts_total{namespace="otel-demo"}[5m]) > 2)           for: 1m           labels:             severity: warning           annotations:             summary: "Deployment {{ $labels.deployment }} suy giảm replica hoặc Pod restart nhiều"             description: "Namespace {{ $labels.namespace }} có replica khả dụng thấp hơn mong muốn hoặc số lần restart tăng bất thường."          - alert: UITMicroserviceHighErrorRate           expr: |             (               sum by (service_name) (                 rate(traces_span_metrics_calls_total{namespace="otel-demo", span_kind="SPAN_KIND_SERVER", status_code="STATUS_CODE_ERROR"}[2m])               )               /               sum by (service_name) (                 rate(traces_span_metrics_calls_total{namespace="otel-demo", span_kind="SPAN_KIND_SERVER"}[2m])               )             ) * 100 > 5           for: 1m           labels:             severity: warning           annotations:             summary: "Tỷ lệ lỗi cao trên dịch vụ {{ $labels.service_name }}"             description: "Tỷ lệ span lỗi (STATUS_CODE_ERROR) của {{ $labels.service_name }} đạt {{ printf \"%.2f\" $value }}%, vượt ngưỡng 5% trong 1 phút qua."          - alert: UITNodeHighCPUUsage           expr: |             (1 - avg by(instance) (rate(node_cpu_seconds_total{mode="idle"}[2m]))) * 100 > 80           for: 2m           labels:             severity: warning           annotations:             summary: "CPU của node {{ $labels.instance }} vượt ngưỡng 80%"             description: "Mức sử dụng CPU trung bình trên {{ $labels.instance }} đạt {{ printf \"%.2f\" $value }}% trong 2 phút qua."   replicas: 1  # Tắt các thành phần giám sát tích hợp sẵn để dùng chung kube-prometheus-stack prometheus:   enabled: false grafana:   enabled: false opensearch:   enabled: false jaeger:   enabled: false  # Mở cổng Prometheus exporter (9464) trên OpenTelemetry Collector opentelemetry-collector:   ports:     prometheus:       enabled: true       containerPort: 9464       servicePort: 9464       protocol: TCP   config:     exporters:       prometheus:         endpoint: "0.0.0.0:9464"     service:       pipelines:         metrics:           exporters: [prometheus, debug]
+--- [HẾT BẢNG] ---
+
+Hình 4.2: Danh sách 4 Alert Rules tùy chỉnh trong nhóm nt548.custom.rules trên Prometheus UI
+4.3. Kiểm thử kích hoạt cảnh báo thực tế bằng Feature Flag (flagd)
+1. Tiêm lỗi nghiệp vụ (Fault Injection): Truy cập giao diện điều khiển Feature Flags tại http://localhost:8080/feature, chuyển trạng thái cờ paymentFailure từ off sang 100% và lưu cấu hình.
+2. Kích hoạt cảnh báo FIRING: Tiến trình load-generator tiếp tục tạo các giao dịch thanh toán giả lập, làm tỷ lệ STATUS_CODE_ERROR trên dịch vụ payment và checkout tăng vọt vượt ngưỡng 5%. Sau 1 phút duy trì ngưỡng lỗi, rule UITMicroserviceHighErrorRate chuyển sang trạng thái FIRING (màu đỏ) trên Prometheus và gửi thông báo tới Alertmanager, Slack và Gmail.
+3. Khôi phục (Recovery): Gạt cờ paymentFailure về lại trạng thái off; sau khoảng 2 phút tỷ lệ lỗi giảm về 0% và Alertmanager tự động gửi thông báo [RESOLVED] tới cả hai kênh.
+Hình 4.3: Bật cờ gây lỗi paymentFailure trên giao diện flagd
+Hình 4.4: Rule UITMicroserviceHighErrorRate chuyển sang trạng thái
+FIRING trên Prometheus
+Hình 4.5: Cảnh báo hiển thị trên giao diện Alertmanager
+Hình 4.6: Thông báo cảnh báo gửi tự động về kênh Slack
+Hình 4.7: Thông báo cảnh báo gửi tự động về hộp thư Gmail
+Hình 4.8: Chuỗi thông báo vòng đời cảnh báo [FIRING] và [RESOLVED] gửi tự động tới kênh Slack
+5. Câu 5: Xây dựng Dashboard trực quan hóa trên Grafana và tự động hóa nạp qua ConfigMap
+5.1. Dashboard 1: Giám sát Tài nguyên Cụm theo Namespace (UIT - Cluster Resources by Namespace)
+Dashboard thứ nhất sử dụng biến động (Template Variable) $namespace (label_values(kube_pod_info, namespace)), cho phép chuyển đổi linh hoạt giữa các namespace (otel-demo, monitoring, kube-system) để theo dõi mức sử dụng tài nguyên của từng Pod:
+
+--- [BẢNG DỮ LIỆU] ---
+Tên Panel | Loại biểu đồ | Câu lệnh PromQL
+CPU Usage by Pod (Cores) | Time series | sum(rate(container_cpu_usage_seconds_total{namespace="$namespace", container!="", container!="POD"}[5m])) by (pod)
+Memory Usage by Pod (MB) | Time series | sum(container_memory_working_set_bytes{namespace="$namespace", container!="", container!="POD"}) by (pod) / 1024 / 1024
+Total Pods in Namespace | Stat | count(kube_pod_info{namespace="$namespace"})
+Pod Status Breakdown | Pie chart | sum by (phase) (kube_pod_status_phase{namespace="$namespace"} == 1)
+--- [HẾT BẢNG] ---
+
+Hình 5.1: Giao diện Dashboard 1 – UIT - Cluster Resources by Namespace
+5.2. Dashboard 2: Giám sát Hiệu năng Ứng dụng Microservices (UIT - Microservices Application Metrics)
+Dashboard thứ hai tập trung vào các chỉ số sức khỏe và độ trễ của từng microservice trong ứng dụng OpenTelemetry Demo:
+
+--- [BẢNG DỮ LIỆU] ---
+Tên Panel | Loại biểu đồ | Câu lệnh PromQL
+Span Call Rate by Microservice (calls/s) | Time series | sum by (service_name) (rate(traces_span_metrics_calls_total{namespace="otel-demo", span_kind="SPAN_KIND_SERVER"}[1m]))
+Span Error Rate by Microservice (%) | Time series | (sum by (service_name) (rate(traces_span_metrics_calls_total{namespace="otel-demo", span_kind="SPAN_KIND_SERVER", status_code="STATUS_CODE_ERROR"}[2m])) / sum by (service_name) (rate(traces_span_metrics_calls_total{namespace="otel-demo", span_kind="SPAN_KIND_SERVER"}[2m]))) * 100
+P50 / P95 / P99 Latency by Microservice (ms) | Time series | histogram_quantile(0.50, sum by (le, service_name) (rate(traces_span_metrics_duration_milliseconds_bucket{namespace="otel-demo", span_kind="SPAN_KIND_SERVER"}[2m]))) histogram_quantile(0.95, sum by (le, service_name) (rate(traces_span_metrics_duration_milliseconds_bucket{namespace="otel-demo", span_kind="SPAN_KIND_SERVER"}[2m]))) histogram_quantile(0.99, sum by (le, service_name) (rate(traces_span_metrics_duration_milliseconds_bucket{namespace="otel-demo", span_kind="SPAN_KIND_SERVER"}[2m])))
+Available Microservice Replicas | Stat | sum(kube_deployment_status_replicas_available{namespace="otel-demo"})
+--- [HẾT BẢNG] ---
+
+Hình 5.2: Giao diện Dashboard 2 – UIT - Microservices Application Metrics
+5.3. Tự động hóa nạp Dashboard bằng Kubernetes ConfigMap
+Để đảm bảo tính tái lập hạ tầng (Infrastructure as Code), hai Dashboard được xuất ra định dạng JSON (dashboards/cluster-namespace.json và dashboards/app-metrics.json) và đóng gói thành hai ConfigMap trong namespace monitoring gắn nhãn grafana_dashboard: "1". Sidecar container (k8s-sidecar) của Grafana tự động phát hiện nhãn này và nạp trực tiếp cả hai Dashboard vào danh sách quản lý:
+
+--- [BẢNG DỮ LIỆU] ---
+[BASH] Terminal – Đóng gói & nạp ConfigMap Grafana
+# Đóng gói Dashboard 1 thành ConfigMap gắn nhãn grafana_dashboard="1" kubectl create configmap custom-cluster-namespace-dashboard \   --namespace monitoring \   --from-file=cluster-namespace.json=dashboards/cluster-namespace.json \   --dry-run=client -o yaml | \   sed '/^metadata:/a \  labels:\n    grafana_dashboard: "1"' > dashboards/cluster-namespace-cm.yaml  # Đóng gói Dashboard 2 thành ConfigMap gắn nhãn grafana_dashboard="1" kubectl create configmap custom-microservices-dashboard \   --namespace monitoring \   --from-file=app-metrics.json=dashboards/app-metrics.json \   --dry-run=client -o yaml | \   sed '/^metadata:/a \  labels:\n    grafana_dashboard: "1"' > dashboards/app-metrics-cm.yaml  # Nạp tự động vào cụm Kubernetes kubectl apply -f dashboards/cluster-namespace-cm.yaml kubectl apply -f dashboards/app-metrics-cm.yaml
+--- [HẾT BẢNG] ---
+
+Hình 5.3: Xác nhận ConfigMap Dashboard đã nạp vào Kubernetes và
+hiển thị tự động trên Grafana
