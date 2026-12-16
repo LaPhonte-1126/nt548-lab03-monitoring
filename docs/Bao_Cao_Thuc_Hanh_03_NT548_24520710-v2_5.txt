@@ -2,7 +2,7 @@ BÁO CÁO THỰC HÀNH 03
 Xây dựng hệ thống giám sát cho ứng dụng microservices trên Kubernetes vớiPrometheus, Grafana và Alertmanager
 Môn học: Công nghệ DevOps và ứng dụng (NT548)
 Lớp: <Mã lớp>
-GitHub Repository: nt548-lab03-monitoring
+GitHub Repository: https://github.com/LaPhonte-1126/nt548-lab03-monitoring
 ĐÁNH GIÁ KHÁC:
 Phần bên dưới của báo cáo này là báo cáo chi tiết của nhóm thực hiện
 1. Câu 1: Triển khai cụm Kubernetes và Hệ thống giám sát (kube-prometheus-stack) với TLS Ingress
