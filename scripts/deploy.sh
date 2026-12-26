@@ -15,10 +15,12 @@ set -euo pipefail
 #      # (Ensure Cilium Ingress Controller and cert-manager are installed)
 #      echo "127.0.0.1 prometheus.nt548.local alertmanager.nt548.local grafana.nt548.local" | sudo tee -a /etc/hosts
 #
-# 3. Configure Alertmanager credentials (Slack Webhook & Gmail SMTP):
+# 3. Configure Secrets (Alertmanager credentials & optional Grafana password):
 #      # Edit placeholders in monitoring/alertmanager-secret.yaml, then run:
 #      kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
 #      kubectl apply -f monitoring/alertmanager-secret.yaml
+#      # Optional: export GRAFANA_ADMIN_PASSWORD='<your-password>' (otherwise defaults to prom-operator)
+#      # to auto-create grafana-admin-secret referenced by monitoring/values.yaml.
 #
 # 4. Run automated deployment:
 #      chmod +x scripts/*.sh
@@ -49,10 +51,17 @@ echo "[1/6] Ensuring namespaces exist..."
 kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
 kubectl create namespace otel-demo --dry-run=client -o yaml | kubectl apply -f -
 
-echo "[2/6] Checking Alertmanager Secret..."
+echo "[2/6] Checking monitoring Secrets..."
 if ! kubectl get secret alertmanager-custom-config -n monitoring >/dev/null 2>&1; then
   echo "      Secret 'alertmanager-custom-config' not found; applying template from monitoring/alertmanager-secret.yaml..."
   kubectl apply -f monitoring/alertmanager-secret.yaml
+fi
+if ! kubectl get secret grafana-admin-secret -n monitoring >/dev/null 2>&1; then
+  echo "      Secret 'grafana-admin-secret' not found; creating it with user 'admin'..."
+  kubectl create secret generic grafana-admin-secret \
+    --namespace monitoring \
+    --from-literal=admin-user=admin \
+    --from-literal=admin-password="${GRAFANA_ADMIN_PASSWORD:-prom-operator}"
 fi
 
 echo "[3/6] Adding and updating Helm repositories..."

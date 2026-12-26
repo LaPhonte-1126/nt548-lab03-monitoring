@@ -52,6 +52,7 @@ nt548-lab03-monitoring/
 
 - **Custom `PrometheusRule` (`monitoring/prometheus-rules.yaml`):**
   - `UITMicroserviceDown` (`critical`, `30s`): Collector unreachable (`up == 0`) or zero available replicas.
+  - `UITMicroserviceDegraded` (`warning`, `1m`): Available replicas below desired spec or excessive container restarts (`> 2` in `5m`).
   - `UITMicroserviceHighErrorRate` (`warning`, `1m`): Service request error rate `> 5%`.
   - `UITNodeHighCPUUsage` (`warning`, `2m`): Cluster node CPU utilization `> 80%`.
 - **Grafana Dashboards (`dashboards/*-cm.yaml`, labeled `grafana_dashboard: "1"`):**
